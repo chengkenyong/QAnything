@@ -79,7 +79,7 @@ chmod +x close.sh
 # 监听后端服务启动
 backend_start_time=$(date +%s)
 
-while ! grep -q "Starting worker" /workspace/QAnything/logs/debug_logs/main_server.log; do
+while ! grep -Eq "Starting worker|Goin' Fast @ http://0\.0\.0\.0:8777|Sanic Extensions:" /workspace/QAnything/logs/debug_logs/main_server.log; do
     echo "Waiting for the backend service to start..."
     echo "等待启动后端服务"
     sleep 1
@@ -89,7 +89,7 @@ while ! grep -q "Starting worker" /workspace/QAnything/logs/debug_logs/main_serv
     elapsed_time=$((current_time - backend_start_time))
 
     # 检查是否超时
-    if [ $elapsed_time -ge 180 ]; then
+    if [ $elapsed_time -ge 300 ]; then
         echo "启动后端服务超时，自动检查日志文件 /workspace/QAnything/logs/debug_logs/main_server.log："
         check_log_errors /workspace/QAnything/logs/debug_logs/main_server.log
         exit 1

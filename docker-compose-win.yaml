@@ -17,14 +17,15 @@ services:
     command: >
       /bin/bash -c "
           mkdir -p /usr/share/elasticsearch/data /usr/share/elasticsearch/plugins &&
-          chown -R elasticsearch:elasticsearch /usr/share/elasticsearch &&
+          chown elasticsearch:elasticsearch /usr/share/elasticsearch/data /usr/share/elasticsearch/plugins &&
           su elasticsearch -c '/usr/share/elasticsearch/bin/elasticsearch'
       "
     healthcheck:
       test: curl --fail http://localhost:9200/_cat/health || exit 1
       interval: 10s
+      start_period: 60s
       timeout: 20s
-      retries: 3
+      retries: 10
 
   etcd:
     container_name: milvus-etcd-local
