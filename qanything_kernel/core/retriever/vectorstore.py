@@ -11,9 +11,9 @@ import asyncio
 import time
 
 
-class SelfMilvus(Milvus):
+class SelfMilvus(Milvus):# 扩展LangChain的Milvs数据库
     def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs) # 初始化父类，才能实现子类
         self.last_flush_time = 0  # 初始化为0，确保首次调用_should_flush时返回True
         self.inserted_since_last_flush = 0
         self.flush_interval = 600  # 600 seconds
@@ -268,13 +268,13 @@ class VectorStoreMilvusClient:
         self.host = MILVUS_HOST_LOCAL
         self.port = MILVUS_PORT
         self.local_vectorstore: Milvus = SelfMilvus(
-            embedding_function=YouDaoEmbeddings(),
-            connection_args={"host": self.host, "port": self.port},
-            collection_name=MILVUS_COLLECTION_NAME,
-            partition_key_field="kb_id",
+            embedding_function=YouDaoEmbeddings(), # 使用YouDaoEmbeddings这个embedding模型把文本转成向量
+            connection_args={"host": self.host, "port": self.port}, # Milvs服务的连接地址
+            collection_name=MILVUS_COLLECTION_NAME,# Milvus 里的 collection 类似 MySQL 里的表。这里就是指定向量数据存在哪张“表”里。
+            partition_key_field="kb_id",# 这个项目里 kb_id 是知识库 ID。这样做的意义是：不同知识库的数据可以按 kb_id 分区，查询时也可以按知识库过滤。
             # primary_field="doc_id",
-            auto_id=True,
-            search_params={"params": {"ef": 64}}
+            auto_id=True,# 表示 Milvus 自动生成主键 ID。
+            search_params={"params": {"ef": 64}}# 搜索时探索的候选范围大小，范围越大，召回可能更准，但搜索更慢
         )
         debug_logger.info(
             f'init vectorstore {self.host}, {MILVUS_COLLECTION_NAME}')

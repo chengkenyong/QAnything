@@ -28,7 +28,7 @@ class KnowledgeBaseManager:
             "password": password,
             "database": database,
         }
-        self.cnxpool = pooling.MySQLConnectionPool(pool_size=pool_size, pool_reset_session=True, **dbconfig)
+        self.cnxpool = pooling.MySQLConnectionPool(pool_size=pool_size, pool_reset_session=True, **dbconfig)# 创建数据库连接池，类似于线程池，加快同时访问数据库的速度
         self.free_cnx = pool_size
         self.used_cnx = 0
         self.create_tables_()

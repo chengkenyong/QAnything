@@ -65,12 +65,16 @@ def get_pdf_result_sync(file_path):
 class LocalFileForInsert:
     def __init__(self, user_id, kb_id, file_id, file_location, file_name, file_url, chunk_size, mysql_client):
         self.chunk_size = chunk_size
+        # 使用LangChain提供的文本切分工具将文本切分为较小的chunk，方便后面做embedding、入库和检索
+        # separators表示切分时优先按哪些分隔符切，chunk_size表示每个切片的最大长度，
+        # chunk_overlap表示相邻chunk的重叠度，num_tokens_embed计算长度的方法（一个chunk的长度，也就是说一个chunk里面有多少个embedding token）
+
         self.markdown_text_splitter = RecursiveCharacterTextSplitter(separators=SEPARATORS, chunk_size=chunk_size,
                                                                      chunk_overlap=0, length_function=num_tokens_embed)
         self.user_id = user_id
         self.kb_id = kb_id
         self.file_id = file_id
-        self.docs: List[Document] = []
+        self.docs: List[Document] = [] # LangChain的文档对象，包含page_content文本内容、metadata元数据（dict，字段都是自己塞进去的）
         self.embs = []
         self.file_name = file_name
         self.file_location = file_location
@@ -90,7 +94,7 @@ class LocalFileForInsert:
             self.file_path = os.path.join(file_dir, self.file_name)
         else:
             self.file_path = self.file_location
-        self.event = threading.Event()
+        self.event = threading.Event() # 这个event
 
     @staticmethod
     @get_time
@@ -254,6 +258,7 @@ class LocalFileForInsert:
 
     @get_time
     def url_to_documents(self, file_path, file_name, file_url, dir_path="tmp_files", max_retries=3):
+        # 创建一个存放文件的目录，将从url拉取的文件转换为markdown存储下来
         full_dir_path = os.path.join(os.path.dirname(file_path), dir_path)
         if not os.path.exists(full_dir_path):
             os.makedirs(full_dir_path)
@@ -265,16 +270,18 @@ class LocalFileForInsert:
                     "X-Return-Format": "markdown",
                     "X-Timeout": "15",
                 }
+                # 调用 Jina Reader API (r.jina.ai) 把目标网页数据拉取下来
                 response = requests.get(f"https://r.jina.ai/{file_url}", headers=headers, timeout=30)
                 jina_response = response.json()
                 if jina_response['code'] == 200:
-                    title = jina_response['data'].get('title', '')
-                    markdown_str = jina_response['data'].get('content', '')
-                    markdown_str = html_to_markdown(markdown_str)
+                    title = jina_response['data'].get('title', '') # 获取文档标题
+                    markdown_str = jina_response['data'].get('content', '') # 获取文档内容
+                    markdown_str = html_to_markdown(markdown_str) # 将文档内容转换为markdown的形式
                     md_file_path = os.path.join(full_dir_path, "%s.md" % (file_name))
                     with open(md_file_path, 'w', encoding='utf-8') as fout:
-                        fout.write(markdown_str)
-                    docs = convert_markdown_to_langchaindoc(md_file_path)
+                        fout.write(markdown_str) # 将markdown内容保存到目标文件中
+                    docs = convert_markdown_to_langchaindoc(md_file_path)# 将切分并转换成Document列表
+                    # 将title设置为每个Document块的元数据
                     if title:
                         for doc in docs:
                             doc.metadata['title'] = title
@@ -365,14 +372,19 @@ class LocalFileForInsert:
 
     @get_time
     def split_file_to_docs(self):
+        """
+        根据文件的不同类型（问答集合、网页、不同后缀的普通文件），使用不同的切分策略，
+        将文本划分为适合embedding / Milvus 入库的一组文档片段。
+        存储成Document对象
+        """
         insert_logger.info(f"start split file to docs, file_path: {self.file_name}")
-        if self.faq_dict:
+        if self.faq_dict: # 如果是问答数据，将问题记录为文本内容page_content,将相关信息记录为元数据metadata
             docs = [Document(page_content=self.faq_dict['question'], metadata={"faq_dict": self.faq_dict})]
-        elif self.file_url:
+        elif self.file_url: # 如果是网页地址, 将html内容转换为markdown然后再切分成document列表
             insert_logger.info("load url: {}".format(self.file_url))
             docs = self.url_to_documents(self.file_path, self.file_name, self.file_url)
             if docs is None:
-                try:
+                try: # 如果上面抓取url的方法失败，直接用文章标题作为内容存储
                     article = newspaper.article(self.file_url, timeout=120)
                     docs = [
                         Document(page_content=article.text, metadata={"title": article.title, "url": self.file_url})]

@@ -178,7 +178,9 @@ def _update_node_id_title_dfs(doc_json):
 
     dfs_recursive(doc_json)
 
-
+"""
+Markdown 文件 → 按标题层级组织的树形 JSON，方便后续按章节粒度做分块、检索或展示。
+"""
 def parse_markdown_mistune(file_path, doc_title=None, max_heading_depth=2):
     import mistune
 
@@ -186,10 +188,10 @@ def parse_markdown_mistune(file_path, doc_title=None, max_heading_depth=2):
         raise ValueError('Not a markdown file !!!')
 
     with open(file_path, 'r', encoding='utf-8') as file:
-        markdown_content = file.read()
-    markdown_content = remove_escapes(markdown_content)
+        markdown_content = file.read() # 读取markdown的文件内容
+    markdown_content = remove_escapes(markdown_content) # 去除文件的转义字符
     mistune_parser = mistune.Markdown()
-    document = mistune_parser.parse(markdown_content)
+    document = mistune_parser.parse(markdown_content)# 将文档内容解析成token块
     print('Markdown parsing done.')
 
     document, level_offset, max_depth = _get_heading_level_offset(document)
@@ -212,6 +214,26 @@ def parse_markdown_mistune(file_path, doc_title=None, max_heading_depth=2):
     return doc_json
 
 
+"""
+这个函数的作用是将树形文档结构按深度（层级）展平成分层字典。
+
+具体做法：
+
+深度优先遍历整棵文档树
+每个节点按其所在深度分组，放入 node_lists[depth] 列表中
+节点的 blocks（子节点列表）被替换为 child_id_list（只保留子节点 ID），去掉嵌套结构
+输出示例：
+
+
+{
+    0: [根节点（文档节点）],
+    1: [所有一级标题节点],
+    2: [所有二级标题节点],
+    3: [所有叶子内容节点],
+    ...
+}
+简单说：树形结构 → 按层级分组的扁平字典，方便按层级批量处理节点（比如只取某一层做摘要、索引，或按层级关系做父子关联查询）。
+"""
 def _convert_to_node_lists_dfs(parsing_json):
     node_lists = {}
 

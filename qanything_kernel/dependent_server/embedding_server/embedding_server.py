@@ -12,11 +12,14 @@ print(root_dir)
 
 from sanic import Sanic
 from sanic.response import json
+from sanic.worker.manager import WorkerManager
 from qanything_kernel.dependent_server.embedding_server.embedding_async_backend import EmbeddingAsyncBackend
 from qanything_kernel.dependent_server.embedding_server.embedding_onnx_backend import EmbeddingOnnxBackend
 from qanything_kernel.configs.model_config import LOCAL_EMBED_MODEL_PATH, LOCAL_EMBED_THREADS
 from qanything_kernel.utils.general_utils import get_time_async
 import argparse
+
+WorkerManager.THRESHOLD = 6000
 
 # 接收外部参数mode
 parser = argparse.ArgumentParser()

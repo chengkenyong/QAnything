@@ -161,7 +161,7 @@ async def upload_weblink(req: request):
     for url, file_name in zip(urls, file_names):
         if file_name in exist_file_names:
             continue
-        local_file = LocalFile(user_id, kb_id, url, file_name)
+        local_file = LocalFile(user_id, kb_id, url, file_name) # 将文件存储到了本地，并返回了一个文件对象，记录的文件相关信息，文件id、文件地址等
         file_id = local_file.file_id
         file_size = len(local_file.file_content)
         file_location = local_file.file_location
@@ -180,8 +180,9 @@ async def upload_weblink(req: request):
 
 @get_time_async
 async def upload_files(req: request):
+    # local_doc_qa.py存放的是一个“处理知识库和文件相关逻辑”的类，req.app.ctx.local_doc_qa是其全局定义的实例，避免每次用到它需要new一个实例太耗时间
     local_doc_qa: LocalDocQA = req.app.ctx.local_doc_qa
-    user_id = safe_get(req, 'user_id')
+    user_id = safe_get(req, 'user_id') # 登录的用户id
     user_info = safe_get(req, 'user_info', "1234")
     passed, msg = check_user_id_and_user_info(user_id, user_info)
     if not passed:
@@ -189,7 +190,7 @@ async def upload_files(req: request):
     user_id = user_id + '__' + user_info
     debug_logger.info("upload_files %s", user_id)
     debug_logger.info("user_info %s", user_info)
-    kb_id = safe_get(req, 'kb_id')
+    kb_id = safe_get(req, 'kb_id') # 知识库id
     kb_id = correct_kb_id(kb_id)
     debug_logger.info("kb_id %s", kb_id)
     mode = safe_get(req, 'mode', default='soft')  # soft代表不上传同名文件，strong表示强制上传同名文件
@@ -202,11 +203,11 @@ async def upload_files(req: request):
     else:
         files = req.files.getlist('files')
     debug_logger.info(f"{user_id} upload files number: {len(files)}")
-    not_exist_kb_ids = local_doc_qa.milvus_summary.check_kb_exist(user_id, [kb_id])
+    not_exist_kb_ids = local_doc_qa.milvus_summary.check_kb_exist(user_id, [kb_id]) # 查看知识库id是否存在或有效
     if not_exist_kb_ids:
         msg = "invalid kb_id: {}, please check...".format(not_exist_kb_ids)
         return sanic_json({"code": 2001, "msg": msg, "data": [{}]})
-
+    # kb_id知识库下存放的文件数限制在10000个以内
     exist_files = local_doc_qa.milvus_summary.get_files(user_id, kb_id)
     if len(exist_files) + len(files) > 10000:
         return sanic_json({"code": 2002,
@@ -216,24 +217,24 @@ async def upload_files(req: request):
     local_files = []
     file_names = []
     for file in files:
-        if isinstance(file, str):
+        if isinstance(file, str): # 如果file是字符串，说明它可能是本地路径，则获取直接提取文件名
             file_name = os.path.basename(file)
-        else:
+        else: # 如果是接口上传的文件对象，则拿原始文件名例如（%E4%BA%A7%E5%93%81.pdf）做URL解码得到实际的文件名
             debug_logger.info('ori name: %s', file.name)
             file_name = urllib.parse.unquote(file.name, encoding='UTF-8')
             debug_logger.info('decode name: %s', file_name)
         # # 使用正则表达式替换以%开头的字符串
         # file_name = re.sub(r'%\w+', '', file_name)
         # 删除掉全角字符
-        file_name = re.sub(r'[\uFF01-\uFF5E\u3000-\u303F]', '', file_name)
+        file_name = re.sub(r'[\uFF01-\uFF5E\u3000-\u303F]', '', file_name)# 删除文件名中一些全角字符/中文标点之类的字符
         debug_logger.info('cleaned name: %s', file_name)
         # max_length = 255 - len(construct_qanything_local_file_nos_key_prefix(file_id)) == 188
-        file_name = truncate_filename(file_name, max_length=110)
+        file_name = truncate_filename(file_name, max_length=110)# 文件名太长，截取到限制长度
         file_names.append(file_name)
 
     exist_file_names = []
     if mode == 'soft':
-        exist_files = local_doc_qa.milvus_summary.check_file_exist_by_name(user_id, kb_id, file_names)
+        exist_files = local_doc_qa.milvus_summary.check_file_exist_by_name(user_id, kb_id, file_names) # 数据库中存在同一用户同一知识库的同名文件，则跳过
         exist_file_names = [f[1] for f in exist_files]
         for exist_file in exist_files:
             file_id, file_name, file_size, status = exist_file
@@ -247,10 +248,10 @@ async def upload_files(req: request):
     for file, file_name in zip(files, file_names):
         if file_name in exist_file_names:
             continue
-        local_file = LocalFile(user_id, kb_id, file, file_name)
+        local_file = LocalFile(user_id, kb_id, file, file_name) # 将文件存储到本地，并返回一个文件对象，记录了文件相关信息，包括文件内容和id
         chars = fast_estimate_file_char_count(local_file.file_location)
         debug_logger.info(f"{file_name} char_size: {chars}")
-        if chars and chars > MAX_CHARS:
+        if chars and chars > MAX_CHARS: # 限制文件的存储大小
             debug_logger.warning(f"fail, file {file_name} chars is {chars}, max length is {MAX_CHARS}.")
             # return sanic_json({"code": 2003, "msg": f"fail, file {file_name} chars is too much, max length is {MAX_CHARS}."})
             failed_files.append(file_name)
@@ -260,7 +261,7 @@ async def upload_files(req: request):
         file_location = local_file.file_location
         local_files.append(local_file)
         msg = local_doc_qa.milvus_summary.add_file(file_id, user_id, kb_id, file_name, file_size, file_location,
-                                                   chunk_size, timestamp)
+                                                   chunk_size, timestamp) # 将文件的相关信息存储到数据库的File表当中，默认status是gray，表示还没被解析
         debug_logger.info(f"{file_name}, {file_id}, {msg}")
         data.append(
             {"file_id": file_id, "file_name": file_name, "status": "gray", "bytes": len(local_file.file_content),
@@ -273,7 +274,7 @@ async def upload_files(req: request):
         msg = f"warning, {failed_files} chars is too much, max characters length is {MAX_CHARS}, skip upload."
     else:
         msg = "success，后台正在飞速上传文件，请耐心等待"
-    return sanic_json({"code": 200, "msg": msg, "data": data})
+    return sanic_json({"code": 200, "msg": msg, "data": data}) # 上传成功，返回对应数据
 
 
 @get_time_async

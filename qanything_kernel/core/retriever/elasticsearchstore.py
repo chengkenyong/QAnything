@@ -2,7 +2,14 @@ from qanything_kernel.utils.custom_log import debug_logger, insert_logger
 from qanything_kernel.configs.model_config import ES_USER, ES_PASSWORD, ES_URL, ES_INDEX_NAME
 from langchain_elasticsearch import ElasticsearchStore
 
-
+"""
+用户问题
+  -> Milvus 向量检索
+  -> ES BM25 关键词检索
+  -> 合并结果
+  -> rerank 重排
+  -> 交给 LLM 生成答案
+"""
 class StoreElasticSearchClient:
     def __init__(self):
         self.es_store = ElasticsearchStore(
