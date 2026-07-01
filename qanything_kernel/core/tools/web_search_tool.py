@@ -35,19 +35,21 @@ class WebSearchInput(BaseModel):
 
 def duckduckgo_search(query: str, top_k: int):
 
+    # 使用搜索引擎查网页结果，query：搜索关键字 top_k:最多返回多少条搜索结果 类似于百度
+    # 每条结果返回{title:网页标题, link:网页链接, snippet:网页摘要}
     results = api_wrapper.results(query, max_results=top_k)
     #print(results)
-    urls = [res["link"] for res in results]
+    urls = [res["link"] for res in results]# 保存所有搜索结果的网页链接
     #loader = AsyncChromiumLoader(urls)
     # AsyncHtmlLoader这个效果不是那么好, 还是要换成AsyncChromiumLoader
-    loader = AsyncHtmlLoader(urls)
-    docs = loader.load()
-    for doc in docs:
+    loader = AsyncHtmlLoader(urls) # 创建一个网页HTML加载器
+    docs = loader.load()# 通过load加载文件内容存入Document类型中
+    for doc in docs:# 每个doc是一个urls下的网页内容
         if doc.page_content == '':
             doc.page_content = doc.metadata.get('description', '')
     #print(f"$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$$\n{docs}")
     #docs_transformed = self.bs_transformer.transform_documents(docs, unwanted_tags=['li','a'],tags_to_extract=["p",'div'])
-    docs_transformed = html2text.transform_documents(docs)
+    docs_transformed = html2text.transform_documents(docs)# 把原始的HTML转成纯文本/markdown风格文本
     #print(f"################################\n{docs_transformed}")
     #print(res)
     #print(docs_transformed[0].page_content)
@@ -56,7 +58,7 @@ def duckduckgo_search(query: str, top_k: int):
     for i, doc in enumerate(docs_transformed):
         title_content = results[i]["title"]
         search_contents.append(f">>>>>>>>>>>>>>>>>>>>以下是标题为<h1>{title_content}</h1>的网页内容\n{doc.page_content}\n<<<<<<<<<<<<<<<<<以上是标题为<h1>{title_content}</h1>的网页内容\n")
-    return "\n\n".join([doc for doc in search_contents]), docs_transformed
+    return "\n\n".join([doc for doc in search_contents]), docs_transformed# 返回一个完整的网页内容字符串列表和一个Document列表
     #return ", ".join([res["snippet"] for res in results])
 
 web_search_tool = StructuredTool.from_function(

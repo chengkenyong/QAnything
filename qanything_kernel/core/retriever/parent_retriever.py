@@ -45,6 +45,9 @@ class SelfParentRetriever(ParentDocumentRetriever):
         self.search_kwargs = kwargs
         debug_logger.info(f"Set search kwargs: {self.search_kwargs}")
 
+    """
+    Parent-Child检索流程
+    """
     async def _aget_relevant_documents(
             self, query: str, *, run_manager: AsyncCallbackManagerForRetrieverRun
     ) -> List[Document]:
@@ -57,29 +60,34 @@ class SelfParentRetriever(ParentDocumentRetriever):
         """
         debug_logger.info(f"Search: query: {query}, {self.search_type} with {self.search_kwargs}")
         # self.vectorstore.col.load()
+
+        # 从Milvus中根据query查询出相关的child chunks Documents存放再sub_docs中
         scores = []
-        if self.search_type == "mmr":
+        if self.search_type == "mmr": # 走“多样性查询”模式：既相关，又尽量不要彼此太重复，缺点：最靠前结果不一定是“最像”的那几个，有时会混入相关但不够核心的内容
             sub_docs = await self.vectorstore.amax_marginal_relevance_search(
                 query, **self.search_kwargs
             )
-        else:
+        else:# 走“相似度检索”模式：找“最像 query”的内容。它会按相似度分数从高到低返回。缺点：结果容易扎堆，可能 5 条里有 3 条几乎一个意思
             res = await self.vectorstore.asimilarity_search_with_score(
                 query, **self.search_kwargs
             )
-            scores = [score for _, score in res]
+            scores = [score for _, score in res] # 每个child chunks相似度分数
             sub_docs = [doc for doc, _ in res]
 
         # We do this to maintain the order of the ids that are returned
+        # 将返回来的child chunks id去重，因为多个child chunk可能对应一个parent chunks id
         ids = []
         for d in sub_docs:
             if self.id_key in d.metadata and d.metadata[self.id_key] not in ids:
                 ids.append(d.metadata[self.id_key])
+        # 从mysql中根据id找到对应的parent chunks
         docs = await self.docstore.amget(ids)
+        # 返回的parent chunks Documents添加一个字段，将可信度分数填写进去
         if scores:
             for i, doc in enumerate(docs):
                 if doc is not None:
                     doc.metadata['score'] = scores[i]
-        res = [d for d in docs if d is not None]
+        res = [d for d in docs if d is not None] # 返回parent chunks结果
         sub_docs_lengths = [len(d.page_content) for d in sub_docs]
         res_lengths = [len(d.page_content) for d in res]
         debug_logger.info(
@@ -256,18 +264,26 @@ class ParentRetriever:
         return await self.retriever.aadd_documents(docs, parent_chunk_size=parent_chunk_size,
                                                    es_store=self.es_store, ids=ids, single_parent=single_parent)
 
+    """
+    这个函数的作用是：根据用户 query 去知识库里检索相关文档，并返回一组候选 Document
+    """
     async def get_retrieved_documents(self, query: str, partition_keys: List[str], time_record: dict,
                                       hybrid_search: bool, top_k: int):
         milvus_start_time = time.perf_counter()
         expr = f'kb_id in {partition_keys}'
         # self.retriever.set_search_kwargs("mmr", k=VECTOR_SEARCH_TOP_K, expr=expr)
-        self.retriever.set_search_kwargs("similarity", k=top_k, expr=expr)
+        self.retriever.set_search_kwargs("similarity", k=top_k, expr=expr) # 传入Milvus检索参数
+        # 根据query匹配Milvus里存储的child chunks，再去找Mysql里存储的parent chunks，最终将Document返回回来
+        # 这里的aget_relevant_documents是官方的父类方法，调用了子类的_aget_relevant_documents方法
         query_docs = await self.retriever.aget_relevant_documents(query)
+
+        # 将返回来的Document结果继续添加一个字段，标记该组数据是从Milvus中检索出来的
         for doc in query_docs:
             doc.metadata['retrieval_source'] = 'milvus'
         milvus_end_time = time.perf_counter()
         time_record['retriever_search_by_milvus'] = round(milvus_end_time - milvus_start_time, 2)
 
+        # 如果不是混合检索模式，就直接将结果返回
         if not hybrid_search:
             return query_docs
 
@@ -275,7 +291,7 @@ class ParentRetriever:
             # filter = []
             # for partition_key in partition_keys:
             filter = [{"terms": {"metadata.kb_id.keyword": partition_keys}}]
-            es_sub_docs = await self.es_store.asimilarity_search(query, k=top_k, filter=filter)
+            es_sub_docs = await self.es_store.asimilarity_search(query, k=top_k, filter=filter) # es查询相关的child chunks，后续同样的逻辑
             es_ids = []
             milvus_doc_ids = [d.metadata[self.retriever.id_key] for d in query_docs]
             for d in es_sub_docs:

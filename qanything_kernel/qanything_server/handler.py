@@ -660,14 +660,16 @@ async def local_doc_chat(req: request):
         if not local_doc_qa.milvus_summary.check_bot_is_exist(bot_id):
             return sanic_json({"code": 2003, "msg": "fail, Bot {} not found".format(bot_id)})
         bot_info = local_doc_qa.milvus_summary.get_bot(None, bot_id)[0]
+        # 得到问答机器人绑定的知识库id、prompt等信息
         bot_id, bot_name, desc, image, prompt, welcome, kb_ids_str, upload_time, user_id, llm_setting = bot_info
-        kb_ids = kb_ids_str.split(',')
+        kb_ids = kb_ids_str.split(',')# 可能存在多个知识库id，用逗号连接在了一起
         if not kb_ids:
             return sanic_json({"code": 2003, "msg": "fail, Bot {} unbound knowledge base.".format(bot_id)})
         custom_prompt = prompt
         if not llm_setting:
             return sanic_json({"code": 2003, "msg": "fail, Bot {} llm_setting is empty.".format(bot_id)})
         llm_setting = json.loads(llm_setting)
+        # 得到问答机器人绑定的llm相关配置
         rerank = llm_setting.get('rerank', True)
         only_need_search_results = llm_setting.get('only_need_search_results', False)
         need_web_search = llm_setting.get('networking', False)
@@ -681,7 +683,7 @@ async def local_doc_chat(req: request):
         max_token = llm_setting.get('max_token')
         hybrid_search = llm_setting.get('hybrid_search', False)
         chunk_size = llm_setting.get('chunk_size', DEFAULT_PARENT_CHUNK_SIZE)
-    else:
+    else: # 前端直接传过来的llm的配置
         kb_ids = safe_get(req, 'kb_ids')
         custom_prompt = safe_get(req, 'custom_prompt', None)
         rerank = safe_get(req, 'rerank', default=True)
@@ -705,16 +707,23 @@ async def local_doc_chat(req: request):
 
     debug_logger.info('rerank %s', rerank)
 
-    if len(kb_ids) > 20:
+    if len(kb_ids) > 20:# 限制选择的知识库数量
         return sanic_json({"code": 2005, "msg": "fail, kb_ids length should less than or equal to 20"})
-    kb_ids = [correct_kb_id(kb_id) for kb_id in kb_ids]
-    question = safe_get(req, 'question')
-    streaming = safe_get(req, 'streaming', False)
-    history = safe_get(req, 'history', [])
+    kb_ids = [correct_kb_id(kb_id) for kb_id in kb_ids]# 过滤出符合规范的知识库id
+    question = safe_get(req, 'question')# 用户提的问题
+    streaming = safe_get(req, 'streaming', False)# 是否流式回答
+    history = safe_get(req, 'history', [])# 多轮回答的历史记录
 
+
+    """
+    top_k — 最终返回给 LLM 的检索文档数量上限。
+    从向量库/ES 检索 → rerank 精排 → 取前 top_k 条文档塞进 prompt 给模型回答。默认值是 VECTOR_SEARCH_TOP_K = 30。
+    数值越大，LLM 看到的参考资料越多（但消耗更多 token、可能引入噪音）；越小，回答越聚焦但可能漏掉相关信息。
+    """
     if top_k > 100:
         return sanic_json({"code": 2003, "msg": "fail, top_k should less than or equal to 100"})
 
+    # 缺少必要参数在前端进行提醒
     missing_params = []
     if not api_base:
         missing_params.append('api_base')
@@ -735,7 +744,7 @@ async def local_doc_chat(req: request):
         missing_params_str = " and ".join(missing_params) if len(missing_params) > 1 else missing_params[0]
         return sanic_json({"code": 2003, "msg": f"fail, {missing_params_str} is required"})
 
-    if only_need_search_results and streaming:
+    if only_need_search_results and streaming: # 不能同时选择只返回检索到的文档和流式逐字返回LLM的回答
         return sanic_json(
             {"code": 2006, "msg": "fail, only_need_search_results and streaming can't be True at the same time"})
     request_source = safe_get(req, 'source', 'unknown')
@@ -761,6 +770,7 @@ async def local_doc_chat(req: request):
     debug_logger.info("chunk_size: %s", chunk_size)
 
     time_record = {}
+    # 将所有知识库id收集起来
     if kb_ids:
         not_exist_kb_ids = local_doc_qa.milvus_summary.check_kb_exist(user_id, kb_ids)
         if not_exist_kb_ids:
@@ -772,6 +782,7 @@ async def local_doc_chat(req: request):
         kb_ids += exist_faq_kb_ids
 
     file_infos = []
+    # 获得所有选中的知识库下的文档信息
     for kb_id in kb_ids:
         file_infos.extend(local_doc_qa.milvus_summary.get_files(user_id, kb_id))
     valid_files = [fi for fi in file_infos if fi[2] == 'green']
@@ -785,11 +796,13 @@ async def local_doc_chat(req: request):
     for kb_id in kb_ids:
         local_doc_qa.milvus_summary.update_knowledge_base_latest_qa_time(kb_id, qa_timestamp)
     debug_logger.info("streaming: %s", streaming)
-    if streaming:
+    if streaming: # 如果开启流式输出
         debug_logger.info("start generate answer")
 
         async def generate_answer(response):
             debug_logger.info("start generate...")
+            # 流式返回，一点一点的片段
+            # 将最终的响应结果（包含了很多元信息：检索的文档、提示词、最终答案等），更新后的回答历史记录返回[(用户问题：LLM回答),……(这一次的用户问题：这一次LLM的回答)]
             async for resp, next_history in local_doc_qa.get_knowledge_based_answer(model=model,
                                                                                     max_token=max_token,
                                                                                     kb_ids=kb_ids,
@@ -801,7 +814,7 @@ async def local_doc_chat(req: request):
                                                                                     custom_prompt=custom_prompt,
                                                                                     time_record=time_record,
                                                                                     need_web_search=need_web_search,
-                                                                                    hybrid_search=hybrid_search,
+                                                                                    hybrid_search=hybrid_search,# 是否启用混合检索
                                                                                     web_chunk_size=chunk_size,
                                                                                     temperature=temperature,
                                                                                     api_base=api_base,

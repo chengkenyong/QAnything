@@ -16,18 +16,18 @@ class OpenAILLM:
         api_key = api_key
 
         if max_token is not None:
-            self.max_token = max_token
+            self.max_token = max_token # LLM回答的最大token数
         if model is not None:
             self.model = model
         if api_context_length is not None:
-            self.token_window = api_context_length
+            self.token_window = api_context_length # 模型上下文窗口大小，用来计算prompt还能塞多少文档
         if top_p is not None:
-            self.top_p = top_p
+            self.top_p = top_p # 核采样参数， 控制回答的多样性
         if temperature is not None:
             self.temperature = temperature
-        self.use_cl100k_base = False
+        self.use_cl100k_base = False # 标记是否用了通用 tokenizer（模型专用的没找到时降级），计算输入的文本换算成token有多少
         try:
-            self.tokenizer = tiktoken.encoding_for_model(model)
+            self.tokenizer = tiktoken.encoding_for_model(model)# 分词器，用来计算文本的token数
         except Exception as e:
             debug_logger.warning(f"{model} not found in tiktoken, using cl100k_base!")
             self.tokenizer = tiktoken.get_encoding("cl100k_base")
@@ -87,6 +87,8 @@ class OpenAILLM:
         try:
 
             if streaming:
+                # response返回的是一个可迭代的流对象，把他想象为一个列表的迭代器，
+                # 里面的每个元素是回答内容的一小部分（这部分回答内容可能也被封装了，有很多其他元数据）
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
@@ -98,15 +100,16 @@ class OpenAILLM:
                 )
                 for event in response:
                     if not isinstance(event, dict):
-                        event = event.model_dump()
+                        event = event.model_dump()# 转为字典对象
 
                     if isinstance(event['choices'], List) and len(event['choices']) > 0:
                         event_text = event["choices"][0]['delta']['content']
                         if isinstance(event_text, str) and event_text != "":
                             delta = {'answer': event_text}
-                            yield "data: " + json.dumps(delta, ensure_ascii=False)
+                            yield "data: " + json.dumps(delta, ensure_ascii=False)# 将每段内容每次循环输出构成流式输出
 
             else:
+                # 这里一次性输出
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
@@ -154,7 +157,7 @@ class OpenAILLM:
         total_tokens = 0
         completion_tokens = 0
 
-        response = self._call(messages, streaming)
+        response = self._call(messages, streaming)# response是一个字典类型迭代器
         complete_answer = ""
         async for response_text in response:
             if response_text:

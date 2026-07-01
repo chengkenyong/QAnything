@@ -41,6 +41,6 @@ Example output: `那北京哪里适合野炊呢？` # 直接返回新问题，�
                 ("human", "新问题:{question}\n请构造不需要聊天历史就能理解的独立且语义完整的问题。\n独立问题:"),
             ]
         )
-
+        # LangChain的链式调用，返回的是一个可执行的Chain对象，通常是Langchain的Runnable，后边通过invoke等方法才能真正调用
         self.condense_q_chain = self.condense_q_prompt | self.chat_model | StrOutputParser()
 

@@ -77,8 +77,11 @@ class LocalDocQA:
     @get_time
     def get_web_search(self, queries, top_k):
         query = queries[0]
+        # 根据queries关键字搜索浏览器前top_k条网页
+        # 讲每条网页的内容字符串以列表元素的形式存放在web_content和以Documents的形式存放在web_documents
         web_content, web_documents = duckduckgo_search(query, top_k)
         source_documents = []
+        # 为每条Documents数据添加元数据信息
         for idx, doc in enumerate(web_documents):
             if 'title' not in doc.metadata:
                 continue
@@ -111,6 +114,7 @@ class LocalDocQA:
     async def get_source_documents(self, query, retriever: ParentRetriever, kb_ids, time_record, hybrid_search, top_k):
         source_documents = []
         start_time = time.perf_counter()
+        # get_retrieved_documents根据用户 query 去知识库里检索相关文档，并返回一组候选 Document
         query_docs = await retriever.get_retrieved_documents(query, partition_keys=kb_ids, time_record=time_record,
                                                              hybrid_search=hybrid_search, top_k=top_k)
         if len(query_docs) == 0:
@@ -124,6 +128,9 @@ class LocalDocQA:
         debug_logger.info(f"retriever_search time: {time_record['retriever_search']}s")
         # debug_logger.info(f"query_docs num: {len(query_docs)}, query_docs: {query_docs}")
         for idx, doc in enumerate(query_docs):
+            # 如果parent chunks Document对应的文件删除了，就跳过
+            # 为啥存在文件被删除了，但是Milvus和Mysql能查出对应的chunks呢？因为文件删除的时候，Milvus和mysql存在的chunks是异步删除的
+            # 可能文件不存在了，但是chunks还都存在，这里做了一个兜底处理
             if retriever.mysql_client.is_deleted_file(doc.metadata['file_id']):
                 debug_logger.warning(f"file_id: {doc.metadata['file_id']} is deleted")
                 continue
@@ -143,7 +150,7 @@ class LocalDocQA:
                                    history: List[str],
                                    prompt_template: str) -> Tuple[List[Document], int, str]:
         # 组装prompt,根据max_token
-        query_token_num = int(custom_llm.num_tokens_from_messages([query]) * 4)
+        query_token_num = int(custom_llm.num_tokens_from_messages([query]) * 4) # *4是预估性放大
         history_token_num = int(custom_llm.num_tokens_from_messages([x for sublist in history for x in sublist]))
         template_token_num = int(custom_llm.num_tokens_from_messages([prompt_template]))
 
@@ -300,6 +307,16 @@ class LocalDocQA:
         debug_logger.info(f"source_documents len: {len(source_documents)}")
         return source_documents, retrieval_documents
 
+    # 从带图片的候选文档里，挑出和“用户问题 + LLM最终答案”最相关的图文内容。
+    # 返回结果：
+    # {
+    #     'document': reference_docs[doc_id],      # 原始文档 Document
+    #     'segment': all_segments_docs[doc_index], # 命中的最相关片段 Document
+    #     'similarity_llm': float(...),            # 和 LLM 回答的相似度
+    #     'question_score': question_scores[doc_id], # 这篇文档原本对问题的分数
+    #     'combined_score': float(...)             # 综合分
+    # }
+    # 返回的结果会按combined_score从高到底排序后返回
     async def calculate_relevance_optimized(
             self,
             question: str,
@@ -307,7 +324,7 @@ class LocalDocQA:
             reference_docs: List[Document],
             top_k: int = 5
     ) -> List[Dict]:
-        # 获取问题的scores
+        # 获取带图片的相关文档的分数（表示与问题有多相关）
         question_scores = [doc.metadata['score'] for doc in reference_docs]
 
         # 计算LLM回答的embedding
@@ -420,12 +437,14 @@ class LocalDocQA:
                                          chat_history=None, streaming: bool = STREAMING, rerank: bool = False,
                                          only_need_search_results: bool = False, need_web_search=False,
                                          hybrid_search=False):
+        # 使用请求中的参数创建Openai客户端对象
         custom_llm = OpenAILLM(model, max_token, api_base, api_key, api_context_length, top_p, temperature)
         if chat_history is None:
             chat_history = []
-        retrieval_query = query
-        condense_question = query
+        retrieval_query = query # 将我们的提问作为检索对象
+        condense_question = query # 记录我们的问题
         if chat_history:
+            # 格式化之前的对话历史[我提出的问题，AI给我的答案]
             formatted_chat_history = []
             for msg in chat_history:
                 formatted_chat_history += [
@@ -434,11 +453,14 @@ class LocalDocQA:
                 ]
             debug_logger.info(f"formatted_chat_history: {formatted_chat_history}")
 
+            # 定义了一个“重写问题链”对象，condense_q_prompt.format利用系统提示词和对话历史将用户问题改写为脱离上下文也能理解的独立问题，这样对于追加问题的检索更加稳定
+            # 对于追加问题，首先我要知道上文历史，其次我要向知识库中检索；
             rewrite_q_chain = RewriteQuestionChain(model_name=model, openai_api_base=api_base, openai_api_key=api_key)
             full_prompt = rewrite_q_chain.condense_q_prompt.format(
                 chat_history=formatted_chat_history,
                 question=query
             )
+            # 当总的提示次太长了，就压缩历史对话，每次循环将历史对话的第一个元素排除出去
             while custom_llm.num_tokens_from_messages([full_prompt]) >= 4096 - 256:
                 formatted_chat_history = formatted_chat_history[2:]
                 full_prompt = rewrite_q_chain.condense_q_prompt.format(
@@ -449,6 +471,7 @@ class LocalDocQA:
                 f"Subtract formatted_chat_history: {len(chat_history) * 2} -> {len(formatted_chat_history)}")
             try:
                 t1 = time.perf_counter()
+                # 利用模型重写提示次，将用户问题改写为脱离上下文也能理解的独立问题
                 condense_question = await rewrite_q_chain.condense_q_chain.ainvoke(
                     {
                         "chat_history": formatted_chat_history,
@@ -476,25 +499,26 @@ class LocalDocQA:
                 retrieval_query = condense_question
 
         if kb_ids:
+            # 得到所有与query祥光的parent chunks Documents
             source_documents = await self.get_source_documents(retrieval_query, retriever, kb_ids, time_record,
                                                                hybrid_search, top_k)
         else:
             source_documents = []
 
-        if need_web_search:
+        if need_web_search: # 是否需要查询网页
             t1 = time.perf_counter()
-            web_search_results = self.web_page_search(query, top_k=3)
+            web_search_results = self.web_page_search(query, top_k=3)# 更具关键字query在浏览器查询前三条相关网页内容，存放在Document列表中返回
             web_splitter = RecursiveCharacterTextSplitter(
                 separators=SEPARATORS,
                 chunk_size=web_chunk_size,
                 chunk_overlap=int(web_chunk_size / 4),
                 length_function=num_tokens_embed,
             )
-            web_search_results = web_splitter.split_documents(web_search_results)
+            web_search_results = web_splitter.split_documents(web_search_results)# 使用切分器将web_search_results切分为更小块的chunks，方便塞给LLM
 
             current_doc_id = 0
             current_file_id = web_search_results[0].metadata['file_id']
-            for doc in web_search_results:
+            for doc in web_search_results:# 为切分好的chunks编号doc_id
                 if doc.metadata['file_id'] == current_file_id:
                     doc.metadata['doc_id'] = current_file_id + '_' + str(current_doc_id)
                     current_doc_id += 1
@@ -506,11 +530,11 @@ class LocalDocQA:
                 doc_json = doc.to_json()
                 if doc_json['kwargs'].get('metadata') is None:
                     doc_json['kwargs']['metadata'] = doc.metadata
-                self.milvus_summary.add_document(doc_id=doc.metadata['doc_id'], json_data=doc_json)
+                self.milvus_summary.add_document(doc_id=doc.metadata['doc_id'], json_data=doc_json)# 将网页切分好的chunks存放到mysql中的Documents表中
 
             t2 = time.perf_counter()
             time_record['web_search'] = round(t2 - t1, 2)
-            source_documents += web_search_results
+            source_documents += web_search_results # 将网页查询的内容追加到检索出来的内容后面组成一个新的Documents列表
 
         # if kb_ids and not source_documents:
         #     res = "数据库检索失败，请检查logs/debug_logs/debug.log日志！"
@@ -519,11 +543,14 @@ class LocalDocQA:
         #         yield response, history
         #     return
 
-        source_documents = deduplicate_documents(source_documents)
-        if rerank and len(source_documents) > 1 and num_tokens_rerank(query) <= 300:
+        source_documents = deduplicate_documents(source_documents) # 去重
+        if rerank and len(source_documents) > 1 and num_tokens_rerank(query) <= 300:# 当开启的rerank并且内容格式符合要求
             try:
                 t1 = time.perf_counter()
                 debug_logger.info(f"use rerank, rerank docs num: {len(source_documents)}")
+                # 这里会用 condense_question 和候选文档重新算相关性分数。
+                # 执行完后，source_documents 通常已经按相关性重新排序，并且每个文档的：
+                # doc.metadata['score'] 会变成 rerank 后的分数。
                 source_documents = await self.rerank.arerank_documents(condense_question, source_documents)
                 t2 = time.perf_counter()
                 time_record['rerank'] = round(t2 - t1, 2)
@@ -531,12 +558,13 @@ class LocalDocQA:
                 debug_logger.info(f"rerank step1 num: {len(source_documents)}")
                 debug_logger.info(f"rerank step1 scores: {[doc.metadata['score'] for doc in source_documents]}")
                 if len(source_documents) > 1:
-                    if filtered_documents := [doc for doc in source_documents if doc.metadata['score'] >= 0.28]:
+                    if filtered_documents := [doc for doc in source_documents if doc.metadata['score'] >= 0.28]: # 找出分数大于0.28的文档
                         source_documents = filtered_documents
                     debug_logger.info(f"rerank step2 num: {len(source_documents)}")
-                    saved_docs = [source_documents[0]]
+                    saved_docs = [source_documents[0]] # 分数最高的那个文档
                     for doc in source_documents[1:]:
                         debug_logger.info(f"rerank doc score: {doc.metadata['score']}")
+                        # 只保留和最高分差距不太大的文档，遇到明显不相关的一档就截断
                         relative_difference = (saved_docs[0].metadata['score'] - doc.metadata['score']) / saved_docs[0].metadata['score']
                         if relative_difference > 0.5:
                             break
@@ -548,7 +576,7 @@ class LocalDocQA:
                 time_record['rerank'] = 0.0
                 debug_logger.error(f"query {query}: kb_ids: {kb_ids}, rerank error: {traceback.format_exc()}")
 
-        # es检索+milvus检索结果最多可能是2k
+        # es检索+milvus检索结果最多可能是2k，做截断
         source_documents = source_documents[:top_k]
 
         # rerank之后删除headers，只保留文本内容，用于后续处理
@@ -557,20 +585,21 @@ class LocalDocQA:
 
         high_score_faq_documents = [doc for doc in source_documents if
                                     doc.metadata['file_name'].endswith('.faq') and doc.metadata['score'] >= 0.9]
-        if high_score_faq_documents:
+        if high_score_faq_documents: # FAQ 高置信命中时，优先走 FAQ，不再混入普通文档
             source_documents = high_score_faq_documents
         # FAQ完全匹配处理逻辑
         for doc in source_documents:
             if doc.metadata['file_name'].endswith('.faq') and clear_string_is_equal(
-                    doc.metadata['faq_dict']['question'], query):
+                    doc.metadata['faq_dict']['question'], query): # 如果某个 FAQ 的问题和用户 query 清洗后完全一致，就认为命中 FAQ 标准答案。
                 debug_logger.info(f"match faq question: {query}")
-                if only_need_search_results:
+                if only_need_search_results: # 如果只需要搜索结果，就直接返回
                     yield source_documents, None
                     return
                 res = doc.metadata['faq_dict']['answer']
+                # query:用户原始问题 res:命中FAQ标准答案 condense_question:改写后的独立问题 source_documents:检索回来的chunks chat_history:原始的对话历史
                 async for response, history in self.generate_response(query, res, condense_question, source_documents,
                                                                       time_record, chat_history, streaming, 'MATCH_FAQ'):
-                    yield response, history
+                    yield response, history # 是为了让这个问答流程可以分批输出结果，而不是等全部生成完再一次性返回；“转发流式结果”；将匹配到的FAQ标准答案和对话历史输出出来
                 return
 
         # 获取今日日期
@@ -582,6 +611,7 @@ class LocalDocQA:
         total_images_number = 0
         retrieval_documents = []
         if source_documents:
+            # 根据有没有自定义 prompt，动态构造最后用于问答生成的 prompt_template，将提示词和问题拼接起来一起给LLM
             if custom_prompt:
                 # escaped_custom_prompt = custom_prompt.replace('{', '{{').replace('}', '}}')
                 # prompt_template = CUSTOM_PROMPT_TEMPLATE.format(custom_prompt=escaped_custom_prompt)
@@ -594,6 +624,8 @@ class LocalDocQA:
                                                                                                INSTRUCTIONS)
 
             t1 = time.perf_counter()
+            # 因为LLM上下文窗口有限，对话历史、系统提示词、用户提问等需要传；因此需要计算处理赛这些内容还有多少空间token塞检索文档，并把最终塞下了的文档返回给retrieval_documents,塞不下的就丢弃
+            # retrieval_documents, limited_token_nums, tokens_msg = 最终保留下来的文档, 文档可用 token 预算, 统计说明
             retrieval_documents, limited_token_nums, tokens_msg = self.reprocess_source_documents(custom_llm=custom_llm,
                                                                                                   query=query,
                                                                                                   source_docs=source_documents,
@@ -602,7 +634,7 @@ class LocalDocQA:
 
             if len(retrieval_documents) < len(source_documents):
                 # 重新处理后文档数量减少，说明由于tokens不足而被裁切
-                if len(retrieval_documents) == 0:  # 说明被裁切后文档数量为0
+                if len(retrieval_documents) == 0:  # 说明被裁切后文档数量为0, 回答自定义的报错答案
                     debug_logger.error(f"limited_token_nums: {limited_token_nums} < {web_chunk_size}!")
                     res = (
                         f"抱歉，由于留给相关文档使用的token数量不足(docs_available_token_nums: {limited_token_nums} < 文本分片大小: {web_chunk_size})，"
@@ -620,14 +652,19 @@ class LocalDocQA:
                     f"\n可能会影响回答质量，尤其是问题涉及的相关内容较多时。"
                     f"\n可在模型配置中提高【总Token数量】或减少【输出Tokens数量】或减少【上下文消息数量】再继续提问。\n")
 
+            # 聚合一下结果，但是这里好像被截断了，source_documents结果和retrieval_documents一样了
             source_documents, retrieval_documents = await self.prepare_source_documents(custom_llm,
                                                                                         retrieval_documents,
                                                                                         limited_token_nums,
                                                                                         rerank)
 
             for doc in source_documents:
+                # doc.metadata['images']中存储的是列表：
+                # ["![figure](XXX.jpg)", ……]
+                # 根据doc的file_id和XXX.jpg就可以找到对应文件路径/引用
                 if doc.metadata.get('images', []):
                     total_images_number += len(doc.metadata['images'])
+                    # 根据doc的file_id和XXX.jpg将doc.metadata['images']里存储的数据替换为真正的图片所在路径 ["![figure](/path/……/XXX.jpg)", ……]
                     doc.page_content = replace_image_references(doc.page_content, doc.metadata['file_id'])
             debug_logger.info(f"total_images_number: {total_images_number}")
 
@@ -657,21 +694,23 @@ class LocalDocQA:
         has_first_return = False
 
         acc_resp = ''
+        # 将用户原始问题、检索结果拼接到提示词模板中作为最终的提示词
         prompt = self.generate_prompt(query=query,
                                       source_docs=source_documents,
                                       prompt_template=prompt_template)
         # debug_logger.info(f"prompt: {prompt}")
         est_prompt_tokens = num_tokens(prompt) + num_tokens(str(chat_history))
+        # custom_llm.generatorAnswer流式返回回答结果对象
         async for answer_result in custom_llm.generatorAnswer(prompt=prompt, history=chat_history, streaming=streaming):
             resp = answer_result.llm_output["answer"]
             if 'answer' in resp:
                 acc_resp += json.loads(resp[6:])['answer']
             prompt = answer_result.prompt
-            history = answer_result.history
+            history = answer_result.history# 这里的history最后一个元素是[提示词，当前状态下的回答（随循环流式补充后文）]
             total_tokens = answer_result.total_tokens
             prompt_tokens = answer_result.prompt_tokens
             completion_tokens = answer_result.completion_tokens
-            history[-1][0] = query
+            history[-1][0] = query# history最后一个元素是[原始提问query，_]
             response = {"query": query,
                         "prompt": prompt,
                         "result": resp,
@@ -697,13 +736,23 @@ class LocalDocQA:
                     yield msg_response, history
                 last_return_time = time.perf_counter()
                 time_record['llm_completed'] = round(last_return_time - t1, 2) - time_record['llm_first_return']
-                history[-1][1] = acc_resp
+                history[-1][1] = acc_resp# 如果流式回答已经结束，history的最后一个元素是[原始提问query, 当前状态下的回答（随循环流式补充后文）]
                 if total_images_number != 0:  # 如果有图片，需要处理回答带图的情况
                     docs_with_images = [doc for doc in source_documents if doc.metadata.get('images', [])]
                     time1 = time.perf_counter()
+                    # 从带图片的候选文档docs_with_images里，挑出和“用户问题 + LLM最终答案”最相关的图文内容
+                    # relevant_docs:
+                    # {
+                    #     'document': reference_docs[doc_id],      # 原始文档 Document
+                    #     'segment': all_segments_docs[doc_index], # 命中的最相关片段 Document
+                    #     'similarity_llm': float(...),            # 和 LLM 回答的相似度
+                    #     'question_score': question_scores[doc_id], # 这篇文档原本对问题的分数
+                    #     'combined_score': float(...)             # 综合分
+                    # }
+                    # 返回的结果会按combined_score从高到底排序后返回
                     relevant_docs = await self.calculate_relevance_optimized(
                         question=query,
-                        llm_answer=acc_resp,
+                        llm_answer=acc_resp,# LLM回答的答案
                         reference_docs=docs_with_images,
                         top_k=1
                     )
@@ -725,7 +774,7 @@ class LocalDocQA:
                     debug_logger.info(f"obtain_images time: {time2 - time1}s")
                     time_record["obtain_images_time"] = round(time2 - time1, 2)
                     if len(show_images) > 1:
-                        response['show_images'] = show_images
+                        response['show_images'] = show_images # 将相关图片添加到响应里
             yield response, history
 
     def get_completed_document(self, file_id, limit=None):
